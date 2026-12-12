@@ -56,8 +56,14 @@ export function SettingsRail({
       )}
     >
       {RAIL_GROUPS.map(({ label, group }) => {
+        const hiddenMvpSections: ReadonlySet<SettingsSection> = new Set([
+          'quick-replies',
+          'inbox',
+          'deals',
+          'api',
+        ]);
         const items = SETTINGS_SECTIONS.filter(
-          (s) => SECTION_META[s].group === group,
+          (s) => SECTION_META[s].group === group && !hiddenMvpSections.has(s),
         );
         return (
           <div

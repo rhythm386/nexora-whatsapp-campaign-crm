@@ -18,7 +18,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
+import { sendTemplateMessage, MetaApiError } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   parseInternationalPhone,
@@ -28,6 +28,12 @@ import {
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
+import {
+  MARKETING_CONSENT_ERROR,
+  fetchApprovedMarketingPhones,
+  isMarketingTemplate,
+  isPhoneApprovedForMarketing,
+} from '@/lib/whatsapp/marketing-consent';
 
 /** Thrown by createBroadcast on a caller-visible failure; route maps it. */
 export class BroadcastError extends Error {
@@ -78,7 +84,52 @@ export interface CreatedBroadcastPlan extends BroadcastPlan {
   duplicates: number;
 }
 
+export const AMBIGUOUS_DELIVERY_PREFIX = 'AMBIGUOUS_DELIVERY:';
+export const DELIVERY_BATCH_SIZE = 20;
+export const DELIVERY_BATCH_DELAY_MS = 250;
+export const MAX_RATE_LIMIT_ATTEMPTS = 3;
+export const RATE_LIMIT_BASE_BACKOFF_MS = 1000;
+export const RATE_LIMIT_MAX_BACKOFF_MS = 8000;
+
+/**
+ * Returns true ONLY for definite rate-limit rejections (HTTP 429) where
+ * Meta rejected the request before delivering, making a bounded retry safe.
+ */
+export function isSafeRateLimitError(err: unknown): boolean {
+  if (err instanceof MetaApiError) {
+    return err.httpStatus === 429;
+  }
+  return false;
+}
+
+export interface DeliverBroadcastOptions {
+  batchSize?: number;
+  batchDelayMs?: number;
+  maxRateLimitAttempts?: number;
+  deadlineMs?: number;
+  sleep?: (ms: number) => Promise<unknown>;
+}
+
+const defaultSleep = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
 const MAX_RECIPIENTS = 1000;
+
+/**
+ * Returns true when an error indicates the request may have reached Meta
+ * but the outcome is unknown (timeout, connection reset, 5xx), so
+ * automatic/manual retry must NOT blindly resend and risk duplicates.
+ */
+export function isAmbiguousDeliveryError(err: unknown): boolean {
+  if (err instanceof MetaApiError) {
+    return err.httpStatus >= 500;
+  }
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  return /timeout|timed out|etimedout|econnreset|epipe|und_err_|fetch failed|network/i.test(
+    err.message,
+  );
+}
 
 /**
  * Validate + persist a broadcast, resolving each recipient to a
@@ -177,18 +228,39 @@ export async function createBroadcast(
   // params aren't silently overwritten by a later duplicate — and so
   // the row↔params pairing below (keyed by contact_id) is unambiguous.
   const seenContact = new Set<string>();
-  const deduped = resolved.filter((r) => {
+  const dedupedAll = resolved.filter((r) => {
     if (seenContact.has(r.contactId)) return false;
     seenContact.add(r.contactId);
     return true;
   });
 
-  if (deduped.length === 0) {
+  if (dedupedAll.length === 0) {
     throw new BroadcastError(
       'bad_request',
       'No recipients had a valid international phone number (leading + and country code, e.g. +14155550123)',
       400
     );
+  }
+
+  let deduped = dedupedAll;
+  if (isMarketingTemplate(templateRow)) {
+    const approvedPhones = await fetchApprovedMarketingPhones(
+      db,
+      accountId,
+      dedupedAll.map((r) => r.phone)
+    );
+    const marketingApproved = dedupedAll.filter((r) =>
+      isPhoneApprovedForMarketing(r.phone, approvedPhones)
+    );
+    rejected += dedupedAll.length - marketingApproved.length;
+    if (marketingApproved.length === 0) {
+      throw new BroadcastError(
+        'consent_required',
+        MARKETING_CONSENT_ERROR,
+        403
+      );
+    }
+    deduped = marketingApproved;
   }
 
   // Persist the broadcast + its recipients. The count columns
@@ -267,54 +339,155 @@ export async function createBroadcast(
  */
 export async function deliverBroadcast(
   db: SupabaseClient,
-  plan: BroadcastPlan
+  plan: BroadcastPlan,
+  options: DeliverBroadcastOptions = {}
 ): Promise<void> {
-  for (const recipient of plan.planned) {
-    const variants = phoneVariants(recipient.phone);
-    let sentMessageId: string | null = null;
-    let lastError: string | null = null;
+  const batchSize = Math.max(1, options.batchSize ?? DELIVERY_BATCH_SIZE);
+  const batchDelayMs = Math.max(0, options.batchDelayMs ?? DELIVERY_BATCH_DELAY_MS);
+  const maxRateLimitAttempts = Math.max(
+    1,
+    options.maxRateLimitAttempts ?? MAX_RATE_LIMIT_ATTEMPTS
+  );
+  const sleep = options.sleep ?? defaultSleep;
+  const requiresMarketingConsent = isMarketingTemplate(plan.templateRow);
 
-    for (const variant of variants) {
-      try {
-        const result = await sendTemplateMessage({
-          phoneNumberId: plan.phoneNumberId,
-          accessToken: plan.accessToken,
-          to: variant,
-          accountId: plan.accountId,
-          templateName: plan.templateName,
-          language: plan.templateLanguage,
-          template: plan.templateRow ?? undefined,
-          params: recipient.params,
-        });
-        sentMessageId = result.messageId;
-        lastError = null;
-        break;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        lastError = message;
-        // Only a "recipient not allowed" error is worth another variant.
-        if (!isRecipientNotAllowedError(message)) break;
+  for (let start = 0; start < plan.planned.length; start += batchSize) {
+    // Stop cleanly before hitting the serverless function timeout so the
+    // caller can release delivery_locked_at and leave remaining rows pending
+    // for the next cron invocation.
+    if (options.deadlineMs && Date.now() >= options.deadlineMs) {
+      return;
+    }
+
+    // Check if campaign was cancelled mid-execution (tolerant of minimal test mocks).
+    try {
+      const { data: bcRow } = await db
+        .from('broadcasts')
+        .select('status')
+        .eq('id', plan.broadcastId)
+        .maybeSingle();
+      if (bcRow && (bcRow as { status?: string }).status === 'cancelled') {
+        return;
+      }
+    } catch {
+      // Minimal mock DBs may not implement select().eq().maybeSingle(); continue.
+    }
+
+    const batch = plan.planned.slice(start, start + batchSize);
+
+    // Re-check marketing consent per batch so mid-campaign opt-outs take effect immediately.
+    const approvedMarketingPhones = requiresMarketingConsent
+      ? await fetchApprovedMarketingPhones(
+          db,
+          plan.accountId,
+          batch.map((r) => r.phone)
+        )
+      : null;
+
+    for (const recipient of batch) {
+      if (
+        requiresMarketingConsent &&
+        approvedMarketingPhones &&
+        !isPhoneApprovedForMarketing(recipient.phone, approvedMarketingPhones)
+      ) {
+        await db
+          .from('broadcast_recipients')
+          .update({
+            status: 'failed',
+            error_message: MARKETING_CONSENT_ERROR,
+          })
+          .eq('id', recipient.recipientRowId);
+        continue;
+      }
+
+      const variants = phoneVariants(recipient.phone);
+      let sentMessageId: string | null = null;
+      let lastError: string | null = null;
+
+      for (const variant of variants) {
+        let rateAttempt = 0;
+        while (rateAttempt < maxRateLimitAttempts) {
+          rateAttempt++;
+          try {
+            const result = await sendTemplateMessage({
+              phoneNumberId: plan.phoneNumberId,
+              accessToken: plan.accessToken,
+              to: variant,
+              accountId: plan.accountId,
+              templateName: plan.templateName,
+              language: plan.templateLanguage,
+              template: plan.templateRow ?? undefined,
+              params: recipient.params,
+            });
+            sentMessageId = result.messageId;
+            lastError = null;
+            break;
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : 'Unknown error';
+            if (isAmbiguousDeliveryError(error)) {
+              lastError = `${AMBIGUOUS_DELIVERY_PREFIX} ${message}`;
+              break;
+            }
+            if (
+              isSafeRateLimitError(error) &&
+              rateAttempt < maxRateLimitAttempts
+            ) {
+              const delay = Math.min(
+                RATE_LIMIT_BASE_BACKOFF_MS * 2 ** (rateAttempt - 1),
+                RATE_LIMIT_MAX_BACKOFF_MS
+              );
+              await sleep(delay);
+              continue;
+            }
+            lastError = message;
+            break;
+          }
+        }
+
+        if (sentMessageId) break;
+        if (
+          lastError?.startsWith(AMBIGUOUS_DELIVERY_PREFIX) ||
+          !lastError ||
+          !isRecipientNotAllowedError(lastError)
+        ) {
+          break;
+        }
+      }
+
+      if (sentMessageId) {
+        await db
+          .from('broadcast_recipients')
+          .update({
+            status: 'sent',
+            sent_at: new Date().toISOString(),
+            whatsapp_message_id: sentMessageId,
+            error_message: null,
+          })
+          .eq('id', recipient.recipientRowId);
+      } else {
+        await db
+          .from('broadcast_recipients')
+          .update({
+            status: 'failed',
+            error_message: lastError || 'Unknown error',
+          })
+          .eq('id', recipient.recipientRowId);
       }
     }
 
-    if (sentMessageId) {
+    // Best-effort heartbeat update after each batch.
+    try {
       await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
-          whatsapp_message_id: sentMessageId,
-          error_message: null,
-        })
-        .eq('id', recipient.recipientRowId);
-    } else {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'failed',
-          error_message: lastError || 'Unknown error',
-        })
-        .eq('id', recipient.recipientRowId);
+        .from('broadcasts')
+        .update({ last_heartbeat_at: new Date().toISOString() })
+        .eq('id', plan.broadcastId);
+    } catch {
+      // Ignore heartbeat errors on minimal mocks.
+    }
+
+    if (batchDelayMs > 0 && start + batchSize < plan.planned.length) {
+      await sleep(batchDelayMs);
     }
   }
 
@@ -357,11 +530,14 @@ export async function finalizeBroadcastStatus(
     .select('id', { count: 'exact', head: true })
     .eq('broadcast_id', broadcastId);
 
+  const nowIso = new Date().toISOString();
   await db
     .from('broadcasts')
     .update({
       status: failed > 0 && failed === (total ?? 0) ? 'failed' : 'sent',
-      updated_at: new Date().toISOString(),
+      completed_at: nowIso,
+      last_heartbeat_at: nowIso,
+      updated_at: nowIso,
     })
     .eq('id', broadcastId);
 }

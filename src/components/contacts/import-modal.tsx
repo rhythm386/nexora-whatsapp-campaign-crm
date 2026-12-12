@@ -289,6 +289,7 @@ export function ImportModal({
           name: row.name || null,
           email: row.email || null,
           company: row.company || null,
+          ...(row.consent ?? {}),
         }));
 
         const { data, error } = await supabase

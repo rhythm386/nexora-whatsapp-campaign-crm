@@ -34,6 +34,7 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { processInboundOptOut } from '@/lib/whatsapp/opt-out'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -823,6 +824,17 @@ async function processMessage(
   // so the broadcast's `replied_count` advances (via the aggregate
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
+
+  // Automatic WhatsApp opt-out: if the customer sent an explicit opt-out
+  // keyword (STOP, UNSUBSCRIBE, etc.), persist `opted_out` + timestamp.
+  // Runs after the idempotent `insertedRows` check so duplicate webhook
+  // replays are safely ignored.
+  await processInboundOptOut(supabaseAdmin(), {
+    accountId,
+    contactId: contactRecord.id,
+    messageText: contentText,
+    occurredAt: new Date(receivedAt),
+  })
 
   // ============================================================
   // Flow runner dispatch.

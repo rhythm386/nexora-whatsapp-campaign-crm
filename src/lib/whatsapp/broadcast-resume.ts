@@ -18,12 +18,21 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { BroadcastError, type BroadcastPlan } from '@/lib/whatsapp/broadcast-core';
+import {
+  AMBIGUOUS_DELIVERY_PREFIX,
+  BroadcastError,
+  type BroadcastPlan,
+} from '@/lib/whatsapp/broadcast-core';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { chunk } from '@/lib/supabase/paged-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
+import { isMarketingApprovedRecipient } from '@/lib/contacts/consent';
+import {
+  MARKETING_CONSENT_ERROR,
+  isMarketingTemplate,
+} from '@/lib/whatsapp/marketing-consent';
 
 /** Which recipients a resume pass picks up. */
 export type ResumeScope = 'pending' | 'failed' | 'all';
@@ -116,13 +125,30 @@ export interface ResumePlan {
 interface RecipientRow {
   id: string;
   template_params: unknown;
-  contact: { phone?: string | null } | { phone?: string | null }[] | null;
+  error_message?: string | null;
+  contact:
+    | {
+        phone?: string | null;
+        consent_status?: string | null;
+        consent_at?: string | null;
+        consent_source?: string | null;
+      }
+    | {
+        phone?: string | null;
+        consent_status?: string | null;
+        consent_at?: string | null;
+        consent_source?: string | null;
+      }[]
+    | null;
+}
+
+function contactRecord(row: RecipientRow) {
+  return Array.isArray(row.contact) ? (row.contact[0] ?? null) : row.contact;
 }
 
 /** Supabase renders an embedded to-one join as an object or a 1-array. */
 function contactPhone(row: RecipientRow): string | null {
-  const c = Array.isArray(row.contact) ? row.contact[0] : row.contact;
-  return c?.phone ?? null;
+  return contactRecord(row)?.phone ?? null;
 }
 
 /**
@@ -153,9 +179,25 @@ export async function planBroadcastResume(
     throw new BroadcastError('not_found', 'Broadcast not found', 404);
   }
 
+  const resolvedTemplate = await resolveTemplateRow(
+    db,
+    accountId,
+    broadcast.template_name,
+    broadcast.template_language
+  );
+  if (resolvedTemplate.malformed) {
+    throw new BroadcastError(
+      'template_malformed',
+      'Template row is malformed locally — run "Sync from Meta" in Settings to repair it before resuming.',
+      500
+    );
+  }
+  const requiresMarketingConsent = isMarketingTemplate(resolvedTemplate.row);
+
   const statuses = scopeStatuses(scope);
   const sendable: RecipientRow[] = [];
   const unsendable: string[] = [];
+  const unconsented: string[] = [];
   let inScopeCount: number | null = null;
   let scanned = 0;
 
@@ -171,7 +213,10 @@ export async function planBroadcastResume(
       error: recError,
     } = await db
       .from('broadcast_recipients')
-      .select('id, template_params, contact:contacts(phone)', { count: 'exact' })
+      .select(
+        'id, template_params, error_message, contact:contacts(phone, consent_status, consent_at, consent_source)',
+        { count: 'exact' }
+      )
       .eq('broadcast_id', broadcastId)
       .in('status', statuses)
       // Oldest first, so repeated capped passes chew through the backlog
@@ -192,10 +237,27 @@ export async function planBroadcastResume(
     // A recipient whose contact has no usable phone can never send. Stamp
     // it failed now: leaving it 'pending' would keep the broadcast in
     // 'sending' forever, which is the very symptom being fixed.
+    // Similarly, for Marketing templates, block recipients without
+    // explicit opt-in consent so retry/resume cannot bypass consent.
     for (const row of rows) {
+      if (
+        typeof row.error_message === 'string' &&
+        row.error_message.startsWith(AMBIGUOUS_DELIVERY_PREFIX)
+      ) {
+        // Never resend a recipient whose prior Meta API outcome is unknown.
+        continue;
+      }
       const sanitized = sanitizePhoneForMeta(contactPhone(row) ?? '');
-      if (isValidE164(sanitized)) sendable.push(row);
-      else unsendable.push(row.id);
+      if (!isValidE164(sanitized)) {
+        unsendable.push(row.id);
+      } else if (
+        requiresMarketingConsent &&
+        !isMarketingApprovedRecipient(contactRecord(row))
+      ) {
+        unconsented.push(row.id);
+      } else {
+        sendable.push(row);
+      }
     }
 
     if (rows.length < RESUME_MAX_PER_REQUEST) break;
@@ -207,6 +269,16 @@ export async function planBroadcastResume(
       .update({
         status: 'failed',
         error_message: 'No valid phone number on contact',
+      })
+      .in('id', ids);
+  }
+
+  for (const ids of chunk(unconsented)) {
+    await db
+      .from('broadcast_recipients')
+      .update({
+        status: 'failed',
+        error_message: MARKETING_CONSENT_ERROR,
       })
       .in('id', ids);
   }
@@ -238,20 +310,6 @@ export async function planBroadcastResume(
     );
   }
 
-  const resolvedTemplate = await resolveTemplateRow(
-    db,
-    accountId,
-    broadcast.template_name,
-    broadcast.template_language
-  );
-  if (resolvedTemplate.malformed) {
-    throw new BroadcastError(
-      'template_malformed',
-      'Template row is malformed locally — run "Sync from Meta" in Settings to repair it before resuming.',
-      500
-    );
-  }
-
   const plan: BroadcastPlan = {
     broadcastId,
     accountId,
@@ -270,7 +328,11 @@ export async function planBroadcastResume(
     rejected: 0,
   };
 
-  return { plan, remaining, unsendable: unsendable.length };
+  return {
+    plan,
+    remaining,
+    unsendable: unsendable.length + unconsented.length,
+  };
 }
 
 /**

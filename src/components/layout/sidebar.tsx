@@ -8,10 +8,9 @@ import { useAuth } from "@/hooks/use-auth";
 import { useTotalUnread } from "@/hooks/use-total-unread";
 import { useUnreadNotifications } from "@/hooks/use-unread-notifications";
 import {
-  Bell,
-  Bot,
+  BarChart3,
   Crown,
-  GitBranch,
+  FileText,
   LayoutDashboard,
   LogOut,
   MessageSquare,
@@ -22,9 +21,7 @@ import {
   UserCog,
   Users,
   UsersRound,
-  Workflow,
   X,
-  Zap,
 } from "lucide-react";
 import type { AccountRole } from "@/lib/auth/roles";
 
@@ -89,16 +86,15 @@ interface NavItem {
   beta?: boolean;
 }
 
+// MVP Navigation: Dashboard, Contacts, Campaigns, Templates, Reports, Settings.
+// Non-MVP modules (Inbox, Pipelines, Automations, Flows, AI Agents, Notifications)
+// are hidden from navigation while preserving their routes, APIs, and DB tables.
 const navItems: NavItem[] = [
   { href: "/dashboard", labelKey: "dashboard", icon: LayoutDashboard },
-  { href: "/inbox", labelKey: "inbox", icon: MessageSquare },
-  { href: "/notifications", labelKey: "notifications", icon: Bell },
   { href: "/contacts", labelKey: "contacts", icon: Users },
-  { href: "/pipelines", labelKey: "pipelines", icon: GitBranch },
   { href: "/broadcasts", labelKey: "broadcasts", icon: Radio },
-  { href: "/automations", labelKey: "automations", icon: Zap },
-  { href: "/flows", labelKey: "flows", icon: Workflow, beta: true },
-  { href: "/agents", labelKey: "aiAgents", icon: Bot },
+  { href: "/templates", labelKey: "templates", icon: FileText },
+  { href: "/reports", labelKey: "reports", icon: BarChart3 },
 ];
 
 const bottomNavItems = [
@@ -191,9 +187,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <MessageSquare className="h-4 w-4" />
             </div>
-            <span className="text-sm font-semibold text-foreground">
-              {t("title")}
-            </span>
+            <div className="flex flex-col leading-tight">
+              <span className="text-sm font-semibold tracking-tight text-foreground">
+                {t("title")}
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                {t("subtitle")}
+              </span>
+            </div>
           </Link>
           <button
             type="button"

@@ -64,6 +64,7 @@ export default function BroadcastsPage() {
   const tGate = useTranslations('GatedButton');
   const canCreate = useCan('send-messages');
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
+  const [statusTab, setStatusTab] = useState<'all' | 'draft' | 'scheduled' | 'sent'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -95,6 +96,11 @@ export default function BroadcastsPage() {
     () => broadcasts.some((b) => b.status === 'sending'),
     [broadcasts],
   );
+
+  const filteredBroadcasts = useMemo(() => {
+    if (statusTab === 'all') return broadcasts;
+    return broadcasts.filter((b) => b.status === statusTab);
+  }, [broadcasts, statusTab]);
 
   useEffect(() => {
     function startPolling() {
@@ -199,7 +205,40 @@ export default function BroadcastsPage() {
         </GatedButton>
       </div>
 
-      {broadcasts.length === 0 ? (
+      {broadcasts.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
+          {(
+            [
+              { key: 'all', label: 'All' },
+              { key: 'draft', label: 'Saved Drafts' },
+              { key: 'scheduled', label: 'Scheduled' },
+              { key: 'sent', label: 'Sent' },
+            ] as const
+          ).map((tab) => {
+            const count =
+              tab.key === 'all'
+                ? broadcasts.length
+                : broadcasts.filter((b) => b.status === tab.key).length;
+            const active = statusTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setStatusTab(tab.key)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-muted text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {tab.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {filteredBroadcasts.length === 0 ? (
         <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-border bg-card">
           <Radio className="mb-3 h-10 w-10 text-muted-foreground" />
           <p className="text-sm font-medium text-foreground">{t('noBroadcastsYet')}</p>
@@ -233,13 +272,17 @@ export default function BroadcastsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {broadcasts.map((broadcast) => {
+              {filteredBroadcasts.map((broadcast) => {
                 const status = getBroadcastStatus(broadcast.status);
+                const destination =
+                  broadcast.status === 'draft'
+                    ? `/broadcasts/new?draft=${broadcast.id}`
+                    : `/broadcasts/${broadcast.id}`;
                 return (
                   <TableRow
                     key={broadcast.id}
                     className="cursor-pointer border-border hover:bg-muted/50"
-                    onClick={() => router.push(`/broadcasts/${broadcast.id}`)}
+                    onClick={() => router.push(destination)}
                   >
                     <TableCell className="font-medium text-foreground">
                       {broadcast.name}

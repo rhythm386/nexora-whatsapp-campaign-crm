@@ -35,6 +35,9 @@ import {
   Trash2,
   PlayCircle,
   RotateCcw,
+  CalendarClock,
+  Pencil,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -163,6 +166,7 @@ export default function BroadcastDetailPage() {
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [deliveryInFlight, setDeliveryInFlight] = useState(false);
   const [resumingScope, setResumingScope] = useState<
     'pending' | 'failed' | null
@@ -282,6 +286,27 @@ export default function BroadcastDetailPage() {
       );
     } finally {
       setResumingScope(null);
+    }
+  }
+
+  async function handleCancelScheduled() {
+    if (!broadcast) return;
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/whatsapp/broadcast/${broadcast.id}/cancel`, {
+        method: 'POST',
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        toast.error(body.error || 'Failed to cancel scheduled campaign');
+        return;
+      }
+      toast.success('Scheduled campaign cancelled');
+      await fetchData();
+    } catch {
+      toast.error('Failed to cancel scheduled campaign');
+    } finally {
+      setCancelling(false);
     }
   }
 
@@ -416,6 +441,60 @@ export default function BroadcastDetailPage() {
         )}
       </div>
 
+      {/* Scheduled / Draft action banner */}
+      {broadcast.status === 'scheduled' && broadcast.scheduled_at && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+          <div className="flex items-start gap-3 text-sm">
+            <CalendarClock className="mt-0.5 h-5 w-5 text-primary" />
+            <div>
+              <p className="font-medium text-foreground">
+                Scheduled for{' '}
+                {new Date(broadcast.scheduled_at).toLocaleString(undefined, {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                  timeZone: broadcast.scheduled_timezone || undefined,
+                })}
+                {broadcast.scheduled_timezone
+                  ? ` (${broadcast.scheduled_timezone})`
+                  : ''}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                This campaign will execute automatically on the server. Explicit marketing consent is re-verified immediately before sending.
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleCancelScheduled}
+            disabled={cancelling}
+            className="border-red-500/30 text-red-500 hover:bg-red-500/10"
+          >
+            {cancelling ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <XCircle className="h-3.5 w-3.5" />
+            )}
+            Cancel Scheduled Campaign
+          </Button>
+        </div>
+      )}
+
+      {broadcast.status === 'draft' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+          <p className="text-sm text-muted-foreground">
+            This campaign is saved as a draft. Reopen it in the wizard to edit recipients, variables, or schedule it.
+          </p>
+          <Button
+            size="sm"
+            onClick={() => router.push(`/broadcasts/new?draft=${broadcast.id}`)}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Draft
+          </Button>
+        </div>
+      )}
+
       {/* Resume / retry (issue #472). Only rendered when there is
           actually something outstanding. */}
       {!deliveryInFlight && (pendingCount > 0 || retryableCount > 0) && (
@@ -464,6 +543,40 @@ export default function BroadcastDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Execution monitoring strip: pending count & lifecycle timestamps */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+        <span>
+          Pending:{' '}
+          <strong className="font-medium text-foreground tabular-nums">
+            {pendingCount.toLocaleString()}
+          </strong>
+        </span>
+        {broadcast.started_at && (
+          <span>
+            Started:{' '}
+            <strong className="font-medium text-foreground">
+              {new Date(broadcast.started_at).toLocaleString()}
+            </strong>
+          </span>
+        )}
+        {broadcast.last_heartbeat_at && (
+          <span>
+            Last heartbeat:{' '}
+            <strong className="font-medium text-foreground">
+              {new Date(broadcast.last_heartbeat_at).toLocaleString()}
+            </strong>
+          </span>
+        )}
+        {broadcast.completed_at && (
+          <span>
+            Completed:{' '}
+            <strong className="font-medium text-foreground">
+              {new Date(broadcast.completed_at).toLocaleString()}
+            </strong>
+          </span>
+        )}
+      </div>
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

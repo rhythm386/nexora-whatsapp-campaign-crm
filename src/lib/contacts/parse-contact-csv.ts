@@ -3,6 +3,8 @@
  * tag-column handling stays aligned with phone/name/email/company.
  */
 
+import type { ConsentPatchResult } from '@/lib/contacts/consent';
+
 export interface ParsedContactRow {
   phone: string;
   name?: string;
@@ -10,6 +12,71 @@ export interface ParsedContactRow {
   company?: string;
   /** Tag names from the optional `tags` column (comma/semicolon separated). */
   tagNames: string[];
+  /** Validated consent fields, present when CSV includes consent columns. */
+  consent?: ConsentPatchResult;
+}
+
+/**
+ * Validate optional CSV consent columns (`consent_status`, `consent_at`,
+ * `consent_source`, `consent_evidence`).
+ *
+ * - Never infers opt-in from phone, referral_source, or arbitrary columns.
+ * - `'opted_in'` requires BOTH a valid `consent_at` timestamp AND a
+ *   non-empty `consent_source`; incomplete or invalid records fall back
+ *   to `'unknown'`.
+ */
+export function parseCsvConsent(input: {
+  status?: string;
+  at?: string;
+  source?: string;
+  evidence?: string;
+  now?: Date;
+}): ConsentPatchResult {
+  const rawStatus = input.status?.trim().toLowerCase() ?? '';
+  const source = input.source?.trim() || null;
+  const evidence = input.evidence?.trim() || null;
+  const rawAt = input.at?.trim() ?? '';
+  const parsedAtMs = rawAt ? Date.parse(rawAt) : Number.NaN;
+  const validAt = !Number.isNaN(parsedAtMs)
+    ? new Date(parsedAtMs).toISOString()
+    : null;
+
+  if (rawStatus === 'opted_in') {
+    if (!validAt || !source) {
+      return {
+        consent_status: 'unknown',
+        consent_at: null,
+        consent_source: null,
+        consent_evidence: null,
+        opted_out_at: null,
+      };
+    }
+    return {
+      consent_status: 'opted_in',
+      consent_at: validAt,
+      consent_source: source,
+      consent_evidence: evidence,
+      opted_out_at: null,
+    };
+  }
+
+  if (rawStatus === 'opted_out') {
+    return {
+      consent_status: 'opted_out',
+      consent_at: null,
+      consent_source: source,
+      consent_evidence: evidence,
+      opted_out_at: validAt ?? (input.now ?? new Date()).toISOString(),
+    };
+  }
+
+  return {
+    consent_status: 'unknown',
+    consent_at: null,
+    consent_source: null,
+    consent_evidence: null,
+    opted_out_at: null,
+  };
 }
 
 /** Split a CSV cell into unique tag names (case-insensitive de-dupe). */
@@ -78,6 +145,16 @@ export function parseContactCsv(text: string): ParseContactCsvResult {
   const emailIdx = headers.indexOf('email');
   const companyIdx = headers.indexOf('company');
   const tagsIdx = headers.indexOf('tags');
+  const consentStatusIdx = headers.indexOf('consent_status');
+  const consentAtIdx = headers.indexOf('consent_at');
+  const consentSourceIdx = headers.indexOf('consent_source');
+  const consentEvidenceIdx = headers.indexOf('consent_evidence');
+
+  const hasConsentColumns =
+    consentStatusIdx >= 0 ||
+    consentAtIdx >= 0 ||
+    consentSourceIdx >= 0 ||
+    consentEvidenceIdx >= 0;
 
   const rows: ParsedContactRow[] = [];
 
@@ -110,6 +187,28 @@ export function parseContactCsv(text: string): ParseContactCsvResult {
           : undefined,
       tagNames:
         tagsIdx >= 0 ? parseTagCell(values[tagsIdx]?.replace(/["']/g, '')) : [],
+      ...(hasConsentColumns
+        ? {
+            consent: parseCsvConsent({
+              status:
+                consentStatusIdx >= 0
+                  ? values[consentStatusIdx]?.replace(/["']/g, '')
+                  : undefined,
+              at:
+                consentAtIdx >= 0
+                  ? values[consentAtIdx]?.replace(/["']/g, '')
+                  : undefined,
+              source:
+                consentSourceIdx >= 0
+                  ? values[consentSourceIdx]?.replace(/["']/g, '')
+                  : undefined,
+              evidence:
+                consentEvidenceIdx >= 0
+                  ? values[consentEvidenceIdx]?.replace(/["']/g, '')
+                  : undefined,
+            }),
+          }
+        : {}),
     });
   }
 

@@ -102,4 +102,35 @@ describe('parseContactCsv', () => {
     expect(parseContactCsv('phone\tname\ttags\n+5511999990000\tAna\tVIP; Lead')).toEqual(expected);
     expect(parseContactCsv('\uFEFFphone,name,tags\n+5511999990000,Ana,"VIP, Lead"')).toEqual(expected);
   });
+
+  it('validates optional consent columns and rejects incomplete opt-in records', () => {
+    const csv = `phone,name,consent_status,consent_at,consent_source,consent_evidence
++15550101,Valid OptIn,opted_in,2026-12-01T10:00:00Z,web_form,form-123
++15550102,Missing Source,opted_in,2026-12-01T10:00:00Z,,
++15550103,Invalid Date,opted_in,not-a-date,web_form,
++15550104,Opted Out,opted_out,2026-12-02T12:00:00Z,csv_import,stop-list
++15550105,Arbitrary Value,yes,2026-12-01T10:00:00Z,web_form,`;
+
+    const { rows } = parseContactCsv(csv);
+    expect(rows).toHaveLength(5);
+
+    expect(rows[0].consent).toEqual({
+      consent_status: 'opted_in',
+      consent_at: '2026-12-01T10:00:00.000Z',
+      consent_source: 'web_form',
+      consent_evidence: 'form-123',
+      opted_out_at: null,
+    });
+    expect(rows[1].consent?.consent_status).toBe('unknown');
+    expect(rows[1].consent?.consent_at).toBeNull();
+    expect(rows[2].consent?.consent_status).toBe('unknown');
+    expect(rows[3].consent).toEqual({
+      consent_status: 'opted_out',
+      consent_at: null,
+      consent_source: 'csv_import',
+      consent_evidence: 'stop-list',
+      opted_out_at: '2026-12-02T12:00:00.000Z',
+    });
+    expect(rows[4].consent?.consent_status).toBe('unknown');
+  });
 });

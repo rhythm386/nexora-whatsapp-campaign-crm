@@ -17,14 +17,17 @@
     "linkInvalid": "That link couldn’t be used to sign you in. If you were confirming your email, it may already be verified — just sign in below. For a password reset, request a new link and open it in the same browser you requested it from."
   },
   "Sidebar": {
-    "title": "CRM Template for WhatsApp",
+    "title": "NEXORA",
+    "subtitle": "WhatsApp Campaign Manager",
     "primaryNav": "Primary",
     "dashboard": "Dashboard",
     "inbox": "Inbox",
     "notifications": "Notifications",
     "contacts": "Contacts",
     "pipelines": "Pipelines",
-    "broadcasts": "Broadcasts",
+    "broadcasts": "Campaigns",
+    "templates": "Templates",
+    "reports": "Reports",
     "automations": "Automations",
     "flows": "Flows",
     "aiAgents": "AI Agents",
@@ -49,7 +52,9 @@
     "notifications": "Notifications",
     "contacts": "Contacts",
     "pipelines": "Pipelines",
-    "broadcasts": "Broadcasts",
+    "broadcasts": "Campaigns",
+    "templates": "Templates",
+    "reports": "Reports",
     "automations": "Automations",
     "settings": "Settings",
     "openMenu": "Open menu",
@@ -937,6 +942,7 @@
       "sending": "Sending",
       "sent": "Sent",
       "failed": "Failed",
+      "cancelled": "Cancelled",
       "pending": "Pending",
       "delivered": "Delivered",
       "read": "Read",
@@ -2506,7 +2512,7 @@
     "lastMessage": " Last customer message: “{message}”"
   },
   "Metadata": {
-    "description": "Self-hostable CRM template for WhatsApp."
+    "description": "NEXORA — WhatsApp Campaign Manager"
   },
   "Currency": {
     "USD": "US Dollar",

@@ -49,6 +49,11 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+import { isMarketingApprovedRecipient } from '@/lib/contacts/consent';
+import {
+  MARKETING_CONSENT_ERROR,
+  isMarketingTemplate,
+} from '@/lib/whatsapp/marketing-consent';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -341,6 +346,17 @@ export async function sendMessageToConversation(
     }
     templateRow = resolved.row;
     sendLanguage = resolved.language;
+
+    if (
+      isMarketingTemplate(templateRow) &&
+      !isMarketingApprovedRecipient(contact)
+    ) {
+      throw new SendMessageError(
+        'consent_required',
+        MARKETING_CONSENT_ERROR,
+        403
+      );
+    }
   }
 
   const attempt = async (phone: string): Promise<string> => {

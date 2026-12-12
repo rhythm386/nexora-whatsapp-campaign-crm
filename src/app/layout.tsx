@@ -30,8 +30,8 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const metadata: Metadata = {
   title: {
-    default: "wacrm",
-    template: "%s — wacrm",
+    default: "NEXORA",
+    template: "%s — NEXORA",
   },
   robots: {
     index: false,
@@ -48,8 +48,8 @@ const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#020617",
-  colorScheme: "dark light",
+  themeColor: "#fafaf8",
+  colorScheme: "light dark",
 };
 
 // Inline boot script — runs before React hydrates so the user's

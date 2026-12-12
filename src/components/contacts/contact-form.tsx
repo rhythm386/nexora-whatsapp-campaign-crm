@@ -25,6 +25,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  buildConsentPatch,
+  getContactConsentStatus,
+  type ConsentStatus,
+} from '@/lib/contacts/consent';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Loader2, AlertTriangle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
@@ -56,6 +68,9 @@ export function ContactForm({
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [company, setCompany] = useState('');
+  const [consentStatus, setConsentStatus] = useState<ConsentStatus>('unknown');
+  const [consentSource, setConsentSource] = useState('');
+  const [consentEvidence, setConsentEvidence] = useState('');
   const [saving, setSaving] = useState(false);
 
   // Duplicate-phone detection for NEW contacts. `exact` (same digits)
@@ -77,6 +92,9 @@ export function ContactForm({
       setPhone(contact?.phone ?? '');
       setEmail(contact?.email ?? '');
       setCompany(contact?.company ?? '');
+      setConsentStatus(getContactConsentStatus(contact));
+      setConsentSource(contact?.consent_source ?? '');
+      setConsentEvidence(contact?.consent_evidence ?? '');
       setSelectedTagIds(contactTags.map((ct) => ct.tag_id));
       setDupMatch(null);
       fetchTags();
@@ -150,7 +168,25 @@ export function ContactForm({
       return;
     }
 
-    setSaving(true);
+      let consentPatch;
+      try {
+        consentPatch = buildConsentPatch({
+          status: consentStatus,
+          source: consentSource,
+          evidence: consentEvidence,
+          existingConsentAt:
+            consentStatus === contact?.consent_status ? contact?.consent_at : null,
+        });
+      } catch (consentErr) {
+        toast.error(
+          consentErr instanceof Error
+            ? consentErr.message
+            : 'Consent source is required when marking a contact as opted-in',
+        );
+        return;
+      }
+
+      setSaving(true);
 
     try {
       const {
@@ -170,6 +206,7 @@ export function ContactForm({
             phone: phone.trim(),
             email: email.trim() || null,
             company: company.trim() || null,
+            ...consentPatch,
             updated_at: new Date().toISOString(),
           })
           .eq('id', contactId);
@@ -184,6 +221,7 @@ export function ContactForm({
             phone: phone.trim(),
             email: email.trim() || null,
             company: company.trim() || null,
+            ...consentPatch,
           })
           .select('id')
           .single();
@@ -334,6 +372,56 @@ export function ContactForm({
               placeholder={t('companyPlaceholder')}
               className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
             />
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="cf-consent" className="text-muted-foreground">
+                Marketing Consent
+              </Label>
+              <Select
+                value={consentStatus}
+                onValueChange={(v) => setConsentStatus(v as ConsentStatus)}
+              >
+                <SelectTrigger id="cf-consent" className="bg-background border-border">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unknown">Consent unknown</SelectItem>
+                  <SelectItem value="opted_in">Opted-in (Explicit)</SelectItem>
+                  <SelectItem value="opted_out">Opted-out</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {consentStatus !== 'unknown' && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cf-consent-source" className="text-muted-foreground">
+                    Consent Source {consentStatus === 'opted_in' ? '*' : ''}
+                  </Label>
+                  <Input
+                    id="cf-consent-source"
+                    value={consentSource}
+                    onChange={(e) => setConsentSource(e.target.value)}
+                    placeholder="e.g. website_form, checkout_optin, paper_form"
+                    className="bg-background border-border text-foreground placeholder:text-muted-foreground"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cf-consent-evidence" className="text-muted-foreground">
+                    Consent Evidence / Reference
+                  </Label>
+                  <Input
+                    id="cf-consent-evidence"
+                    value={consentEvidence}
+                    onChange={(e) => setConsentEvidence(e.target.value)}
+                    placeholder="e.g. Form submission ID or URL"
+                    className="bg-background border-border text-foreground placeholder:text-muted-foreground"
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           <div className="space-y-2">

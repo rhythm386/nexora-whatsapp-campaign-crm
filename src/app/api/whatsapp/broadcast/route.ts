@@ -11,6 +11,12 @@ import {
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils'
 import {
+  MARKETING_CONSENT_ERROR,
+  fetchApprovedMarketingPhones,
+  isMarketingTemplate,
+  isPhoneApprovedForMarketing,
+} from '@/lib/whatsapp/marketing-consent'
+import {
   checkRateLimit,
   rateLimitResponse,
   RATE_LIMITS,
@@ -162,6 +168,14 @@ export async function POST(request: Request) {
       )
     }
     const templateRow = resolvedTemplate.row
+    const requiresMarketingConsent = isMarketingTemplate(templateRow)
+    const approvedMarketingPhones = requiresMarketingConsent
+      ? await fetchApprovedMarketingPhones(
+          supabase,
+          accountId,
+          recipients.map((r) => sanitizePhoneForMeta(r.phone)).filter(isValidE164),
+        )
+      : null
 
     const results: BroadcastResult[] = []
     let sentCount = 0
@@ -175,6 +189,20 @@ export async function POST(request: Request) {
           phone: recipient.phone,
           status: 'failed',
           error: t('broadcast.invalidPhoneFormat'),
+        })
+        failedCount++
+        continue
+      }
+
+      if (
+        requiresMarketingConsent &&
+        approvedMarketingPhones &&
+        !isPhoneApprovedForMarketing(sanitized, approvedMarketingPhones)
+      ) {
+        results.push({
+          phone: recipient.phone,
+          status: 'failed',
+          error: MARKETING_CONSENT_ERROR,
         })
         failedCount++
         continue
